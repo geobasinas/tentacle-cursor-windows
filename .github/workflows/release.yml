@@ -1,0 +1,94 @@
+name: Release Windows Single-File EXE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1"
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', 'Directory.Build.props') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
+
+      - name: Exclude workspace from Windows Defender
+        shell: pwsh
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "$env:GITHUB_WORKSPACE" -ErrorAction SilentlyContinue
+            Add-MpPreference -ExclusionPath "$env:USERPROFILE\.nuget\packages" -ErrorAction SilentlyContinue
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
+
+      - name: Restore, build, and verify all tests pass
+        run: |
+          dotnet restore TentacleCursor.sln
+          dotnet build TentacleCursor.sln -c Release --no-restore -m
+          dotnet test TentacleCursor.sln -c Release --no-build -m
+
+      - name: Publish self-contained single-file Windows EXE
+        shell: pwsh
+        run: |
+          $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "$env:GITHUB_REF_NAME" }
+          $ver = $tag.TrimStart("v")
+          dotnet publish src/TentacleCursor.App/TentacleCursor.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -p:Version=$ver `
+            -o release-out
+
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item release-out/TentacleCursor.exe release-assets/TentacleCursor-win-x64.exe
+
+          $hash = (Get-FileHash release-assets/TentacleCursor-win-x64.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  TentacleCursor-win-x64.exe" | Out-File -Encoding ascii release-assets/SHA256SUMS.txt
+
+      - name: Create GitHub Release with official gh CLI
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "$env:GITHUB_REF_NAME" }
+          gh release create "$tag" `
+            --title "Tentacle Cursor $tag" `
+            --generate-notes `
+            --notes "Standalone self-contained Windows x64 executable (no .NET runtime required). Double-click \`TentacleCursor-win-x64.exe\` to run; use the High-DPI system tray icon or \`Ctrl+Alt+T\` to toggle/quit." `
+            release-assets/TentacleCursor-win-x64.exe `
+            release-assets/SHA256SUMS.txt

@@ -19,6 +19,9 @@ public partial class OverlayWindow : Window
     private volatile List<TargetCandidate> _cachedTargets = [];
     private readonly CancellationTokenSource _cts = new();
     private WinForms.NotifyIcon? _trayIcon;
+    private WinForms.ToolStripMenuItem? _toggleMenuItem;
+    private System.Drawing.Icon? _activeIcon;
+    private System.Drawing.Icon? _pausedIcon;
     private IntPtr _hwnd;
     private HwndSource? _hwndSource;
     private double _dpiScaleX = 1.0;
@@ -62,14 +65,13 @@ public partial class OverlayWindow : Window
 
     private void SetupTrayIcon()
     {
+        int iconPx = Math.Max(32, (int)Math.Round(16 * Math.Max(_dpiScaleX, _dpiScaleY)));
+        _activeIcon = TrayIconFactory.CreateTentacleIcon(active: true, size: iconPx);
+        _pausedIcon = TrayIconFactory.CreateTentacleIcon(active: false, size: iconPx);
+
         var menu = new WinForms.ContextMenuStrip();
-        var toggleItem = new WinForms.ToolStripMenuItem("Toggle Active (Ctrl+Alt+T)") { Checked = true };
-        toggleItem.Click += (_, _) =>
-        {
-            var next = _controller.Config with { Enabled = !_controller.Config.Enabled };
-            _controller.UpdateConfig(next);
-            toggleItem.Checked = next.Enabled;
-        };
+        _toggleMenuItem = new WinForms.ToolStripMenuItem("Active (Ctrl+Alt+T)") { Checked = true };
+        _toggleMenuItem.Click += (_, _) => ToggleEnabled();
 
         var autoClickItem = new WinForms.ToolStripMenuItem("Glide-to-Click") { Checked = true };
         autoClickItem.Click += (_, _) =>
@@ -79,28 +81,48 @@ public partial class OverlayWindow : Window
             autoClickItem.Checked = next.AutoClick;
         };
 
-        var exitItem = new WinForms.ToolStripMenuItem("Exit");
-        exitItem.Click += (_, _) => System.Windows.Application.Current.Shutdown();
+        var quitItem = new WinForms.ToolStripMenuItem("Quit");
+        quitItem.Click += (_, _) => System.Windows.Application.Current.Shutdown();
 
-        menu.Items.Add(toggleItem);
+        menu.Items.Add(_toggleMenuItem);
         menu.Items.Add(autoClickItem);
         menu.Items.Add(new WinForms.ToolStripSeparator());
-        menu.Items.Add(exitItem);
+        menu.Items.Add(quitItem);
 
         _trayIcon = new WinForms.NotifyIcon
         {
-            Text = "Tentacle Cursor (Ctrl+Alt+T)",
-            Icon = System.Drawing.SystemIcons.Application,
+            Text = "Tentacle Cursor — Active (Ctrl+Alt+T)",
+            Icon = _activeIcon,
             ContextMenuStrip = menu,
             Visible = true
         };
+        _trayIcon.MouseClick += (_, args) =>
+        {
+            if (args.Button == WinForms.MouseButtons.Left)
+                ToggleEnabled();
+        };
+    }
+
+    private void ToggleEnabled()
+    {
+        var next = _controller.Config with { Enabled = !_controller.Config.Enabled };
+        _controller.UpdateConfig(next);
+        if (_toggleMenuItem is not null)
+            _toggleMenuItem.Checked = next.Enabled;
+        if (_trayIcon is not null)
+        {
+            _trayIcon.Icon = next.Enabled ? _activeIcon : _pausedIcon;
+            _trayIcon.Text = next.Enabled
+                ? "Tentacle Cursor — Active (Ctrl+Alt+T)"
+                : "Tentacle Cursor — Paused (Ctrl+Alt+T)";
+        }
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (msg == Win32Native.WM_HOTKEY && wParam.ToInt32() == HotkeyId)
         {
-            _controller.UpdateConfig(_controller.Config with { Enabled = !_controller.Config.Enabled });
+            ToggleEnabled();
             handled = true;
         }
         return IntPtr.Zero;
@@ -256,5 +278,7 @@ public partial class OverlayWindow : Window
             _trayIcon.Visible = false;
             _trayIcon.Dispose();
         }
+        _activeIcon?.Dispose();
+        _pausedIcon?.Dispose();
     }
 }
